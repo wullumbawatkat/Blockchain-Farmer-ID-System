@@ -6,6 +6,10 @@
 (define-constant ERR_SUBSIDY_NOT_FOUND (err u104))
 (define-constant ERR_INSUFFICIENT_FUNDS (err u105))
 (define-constant ERR_ALREADY_CLAIMED (err u106))
+(define-constant ERR_ACHIEVEMENT_NOT_FOUND (err u107))
+(define-constant ERR_ACHIEVEMENT_ALREADY_EARNED (err u108))
+
+(define-data-var next-achievement-id uint u1)
 
 (define-data-var next-farmer-id uint u1)
 (define-data-var next-subsidy-id uint u1)
@@ -243,6 +247,110 @@
 (define-read-only (has-claimed-subsidy (farmer-id uint) (subsidy-id uint))
   (match (map-get? subsidy-claims { farmer-id: farmer-id, subsidy-id: subsidy-id })
     claim (get claimed claim)
+    false
+  )
+)
+
+
+(define-map achievement-definitions
+  { achievement-id: uint }
+  {
+    name: (string-ascii 50),
+    description: (string-ascii 100),
+    badge-icon: (string-ascii 20),
+    requirements: (string-ascii 80),
+    reward-type: (string-ascii 30),
+    active: bool
+  }
+)
+
+(define-map farmer-achievements
+  { farmer-id: uint, achievement-id: uint }
+  {
+    earned: bool,
+    earned-block: uint,
+    bonus-applied: bool
+  }
+)
+
+(define-map farmer-achievement-stats
+  { farmer-id: uint }
+  {
+    total-achievements: uint,
+    achievement-score: uint,
+    last-achievement-block: uint
+  }
+)
+
+(define-public (create-achievement (name (string-ascii 50)) (description (string-ascii 100)) (badge-icon (string-ascii 20)) (requirements (string-ascii 80)) (reward-type (string-ascii 30)))
+  (let
+    (
+      (achievement-id (var-get next-achievement-id))
+    )
+    (asserts! (is-eq tx-sender CONTRACT_OWNER) ERR_UNAUTHORIZED)
+    (map-set achievement-definitions
+      { achievement-id: achievement-id }
+      {
+        name: name,
+        description: description,
+        badge-icon: badge-icon,
+        requirements: requirements,
+        reward-type: reward-type,
+        active: true
+      }
+    )
+    (var-set next-achievement-id (+ achievement-id u1))
+    (ok achievement-id)
+  )
+)
+
+(define-public (award-achievement (farmer-id uint) (achievement-id uint))
+  (let
+    (
+      (farmer (unwrap! (map-get? farmers { farmer-id: farmer-id }) ERR_FARMER_NOT_FOUND))
+      (achievement (unwrap! (map-get? achievement-definitions { achievement-id: achievement-id }) ERR_ACHIEVEMENT_NOT_FOUND))
+      (existing-award (map-get? farmer-achievements { farmer-id: farmer-id, achievement-id: achievement-id }))
+      (current-stats (default-to { total-achievements: u0, achievement-score: u0, last-achievement-block: u0 } (map-get? farmer-achievement-stats { farmer-id: farmer-id })))
+      (is-authorized (default-to false (get authorized (map-get? authorized-verifiers { verifier: tx-sender }))))
+    )
+    (asserts! (or (is-eq tx-sender CONTRACT_OWNER) is-authorized) ERR_UNAUTHORIZED)
+    (asserts! (get active achievement) ERR_INVALID_STATUS)
+    (asserts! (is-none existing-award) ERR_ACHIEVEMENT_ALREADY_EARNED)
+    (map-set farmer-achievements
+      { farmer-id: farmer-id, achievement-id: achievement-id }
+      {
+        earned: true,
+        earned-block: stacks-block-height,
+        bonus-applied: false
+      }
+    )
+    (map-set farmer-achievement-stats
+      { farmer-id: farmer-id }
+      {
+        total-achievements: (+ (get total-achievements current-stats) u1),
+        achievement-score: (+ (get achievement-score current-stats) u10),
+        last-achievement-block: stacks-block-height
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-achievement (achievement-id uint))
+  (map-get? achievement-definitions { achievement-id: achievement-id })
+)
+
+(define-read-only (get-farmer-achievement (farmer-id uint) (achievement-id uint))
+  (map-get? farmer-achievements { farmer-id: farmer-id, achievement-id: achievement-id })
+)
+
+(define-read-only (get-farmer-achievement-stats (farmer-id uint))
+  (map-get? farmer-achievement-stats { farmer-id: farmer-id })
+)
+
+(define-read-only (has-achievement (farmer-id uint) (achievement-id uint))
+  (match (map-get? farmer-achievements { farmer-id: farmer-id, achievement-id: achievement-id })
+    award (get earned award)
     false
   )
 )
