@@ -12,6 +12,14 @@
 (define-constant ERR_INVALID_REPUTATION_ACTION (err u109))
 (define-constant ERR_REPUTATION_SCORE_LIMIT (err u110))
 
+(define-constant ERR_COLLECTIVE_NOT_FOUND (err u111))
+(define-constant ERR_NOT_COLLECTIVE_MEMBER (err u112))
+(define-constant ERR_COLLECTIVE_FULL (err u113))
+(define-constant ERR_ALREADY_IN_COLLECTIVE (err u114))
+
+(define-data-var next-collective-id uint u1)
+(define-data-var max-collective-members uint u8)
+
 (define-data-var reputation-base-score uint u500)
 (define-data-var reputation-max-score uint u1000)
 (define-data-var reputation-min-score uint u0)
@@ -459,4 +467,91 @@
     reputation (>= (get current-score reputation) u600)
     false
   )
+)
+
+
+(define-map farmer-collectives
+  { collective-id: uint }
+  {
+    name: (string-ascii 50),
+    description: (string-ascii 100),
+    founder-id: uint,
+    member-count: uint,
+    total-farm-size: uint,
+    established-block: uint,
+    active: bool
+  }
+)
+
+(define-map collective-memberships
+  { farmer-id: uint }
+  { collective-id: uint, joined-block: uint, role: (string-ascii 20) }
+)
+
+(define-public (create-collective (name (string-ascii 50)) (description (string-ascii 100)))
+  (let
+    (
+      (collective-id (var-get next-collective-id))
+      (farmer-lookup (unwrap! (map-get? farmer-wallet-to-id { wallet: tx-sender }) ERR_FARMER_NOT_FOUND))
+      (farmer-id (get farmer-id farmer-lookup))
+      (farmer (unwrap! (map-get? farmers { farmer-id: farmer-id }) ERR_FARMER_NOT_FOUND))
+      (existing-membership (map-get? collective-memberships { farmer-id: farmer-id }))
+    )
+    (asserts! (get verified farmer) ERR_UNAUTHORIZED)
+    (asserts! (is-none existing-membership) ERR_ALREADY_IN_COLLECTIVE)
+    (map-set farmer-collectives
+      { collective-id: collective-id }
+      {
+        name: name,
+        description: description,
+        founder-id: farmer-id,
+        member-count: u1,
+        total-farm-size: (get farm-size farmer),
+        established-block: stacks-block-height,
+        active: true
+      }
+    )
+    (map-set collective-memberships
+      { farmer-id: farmer-id }
+      { collective-id: collective-id, joined-block: stacks-block-height, role: "founder" }
+    )
+    (var-set next-collective-id (+ collective-id u1))
+    (ok collective-id)
+  )
+)
+
+(define-public (join-collective (collective-id uint))
+  (let
+    (
+      (farmer-lookup (unwrap! (map-get? farmer-wallet-to-id { wallet: tx-sender }) ERR_FARMER_NOT_FOUND))
+      (farmer-id (get farmer-id farmer-lookup))
+      (farmer (unwrap! (map-get? farmers { farmer-id: farmer-id }) ERR_FARMER_NOT_FOUND))
+      (collective (unwrap! (map-get? farmer-collectives { collective-id: collective-id }) ERR_COLLECTIVE_NOT_FOUND))
+      (existing-membership (map-get? collective-memberships { farmer-id: farmer-id }))
+    )
+    (asserts! (get verified farmer) ERR_UNAUTHORIZED)
+    (asserts! (get active collective) ERR_INVALID_STATUS)
+    (asserts! (is-none existing-membership) ERR_ALREADY_IN_COLLECTIVE)
+    (asserts! (< (get member-count collective) (var-get max-collective-members)) ERR_COLLECTIVE_FULL)
+    (map-set farmer-collectives
+      { collective-id: collective-id }
+      (merge collective {
+        member-count: (+ (get member-count collective) u1),
+        total-farm-size: (+ (get total-farm-size collective) (get farm-size farmer))
+      })
+    )
+    (map-set collective-memberships
+      { farmer-id: farmer-id }
+      { collective-id: collective-id, joined-block: stacks-block-height, role: "member" }
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-collective (collective-id uint))
+  (map-get? farmer-collectives { collective-id: collective-id })
+)
+
+(define-read-only (get-farmer-collective-membership (farmer-id uint))
+  (map-get? collective-memberships { farmer-id: farmer-id })
 )
