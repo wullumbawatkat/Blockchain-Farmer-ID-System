@@ -17,6 +17,12 @@
 (define-constant ERR_COLLECTIVE_FULL (err u113))
 (define-constant ERR_ALREADY_IN_COLLECTIVE (err u114))
 
+
+(define-constant ERR_HARVEST_NOT_FOUND (err u115))
+(define-constant ERR_INVALID_HARVEST_DATA (err u116))
+
+(define-data-var next-harvest-id uint u1)
+
 (define-data-var next-collective-id uint u1)
 (define-data-var max-collective-members uint u8)
 
@@ -554,4 +560,117 @@
 
 (define-read-only (get-farmer-collective-membership (farmer-id uint))
   (map-get? collective-memberships { farmer-id: farmer-id })
+)
+
+(define-map harvest-records
+  { harvest-id: uint }
+  {
+    farmer-id: uint,
+    crop-type: (string-ascii 30),
+    yield-amount: uint,
+    harvest-block: uint,
+    season: (string-ascii 20),
+    verified: bool,
+    verified-by: (optional principal),
+    verification-block: (optional uint)
+  }
+)
+
+(define-map farmer-harvest-stats
+  { farmer-id: uint }
+  {
+    total-harvests: uint,
+    total-yield: uint,
+    last-harvest-block: uint,
+    verified-harvests: uint
+  }
+)
+
+(define-map farmer-harvest-index
+  { farmer-id: uint, index: uint }
+  { harvest-id: uint }
+)
+
+(define-public (record-harvest (crop-type (string-ascii 30)) (yield-amount uint) (season (string-ascii 20)))
+  (let
+    (
+      (harvest-id (var-get next-harvest-id))
+      (farmer-lookup (unwrap! (map-get? farmer-wallet-to-id { wallet: tx-sender }) ERR_FARMER_NOT_FOUND))
+      (farmer-id (get farmer-id farmer-lookup))
+      (farmer (unwrap! (map-get? farmers { farmer-id: farmer-id }) ERR_FARMER_NOT_FOUND))
+      (current-stats (default-to { total-harvests: u0, total-yield: u0, last-harvest-block: u0, verified-harvests: u0 } (map-get? farmer-harvest-stats { farmer-id: farmer-id })))
+    )
+    (asserts! (get verified farmer) ERR_UNAUTHORIZED)
+    (asserts! (> yield-amount u0) ERR_INVALID_HARVEST_DATA)
+    (map-set harvest-records
+      { harvest-id: harvest-id }
+      {
+        farmer-id: farmer-id,
+        crop-type: crop-type,
+        yield-amount: yield-amount,
+        harvest-block: stacks-block-height,
+        season: season,
+        verified: false,
+        verified-by: none,
+        verification-block: none
+      }
+    )
+    (map-set farmer-harvest-index
+      { farmer-id: farmer-id, index: (get total-harvests current-stats) }
+      { harvest-id: harvest-id }
+    )
+    (map-set farmer-harvest-stats
+      { farmer-id: farmer-id }
+      (merge current-stats {
+        total-harvests: (+ (get total-harvests current-stats) u1),
+        total-yield: (+ (get total-yield current-stats) yield-amount),
+        last-harvest-block: stacks-block-height
+      })
+    )
+    (var-set next-harvest-id (+ harvest-id u1))
+    (ok harvest-id)
+  )
+)
+
+(define-public (verify-harvest (harvest-id uint))
+  (let
+    (
+      (harvest (unwrap! (map-get? harvest-records { harvest-id: harvest-id }) ERR_HARVEST_NOT_FOUND))
+      (farmer-id (get farmer-id harvest))
+      (current-stats (unwrap! (map-get? farmer-harvest-stats { farmer-id: farmer-id }) ERR_FARMER_NOT_FOUND))
+      (is-authorized (default-to false (get authorized (map-get? authorized-verifiers { verifier: tx-sender }))))
+    )
+    (asserts! (or (is-eq tx-sender CONTRACT_OWNER) is-authorized) ERR_UNAUTHORIZED)
+    (asserts! (not (get verified harvest)) ERR_INVALID_STATUS)
+    (map-set harvest-records
+      { harvest-id: harvest-id }
+      (merge harvest {
+        verified: true,
+        verified-by: (some tx-sender),
+        verification-block: (some stacks-block-height)
+      })
+    )
+    (map-set farmer-harvest-stats
+      { farmer-id: farmer-id }
+      (merge current-stats {
+        verified-harvests: (+ (get verified-harvests current-stats) u1)
+      })
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-harvest-record (harvest-id uint))
+  (map-get? harvest-records { harvest-id: harvest-id })
+)
+
+(define-read-only (get-farmer-harvest-stats (farmer-id uint))
+  (map-get? farmer-harvest-stats { farmer-id: farmer-id })
+)
+
+(define-read-only (get-farmer-harvest-by-index (farmer-id uint) (index uint))
+  (match (map-get? farmer-harvest-index { farmer-id: farmer-id, index: index })
+    idx-record (map-get? harvest-records { harvest-id: (get harvest-id idx-record) })
+    none
+  )
 )
