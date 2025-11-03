@@ -21,6 +21,9 @@
 (define-constant ERR_HARVEST_NOT_FOUND (err u115))
 (define-constant ERR_INVALID_HARVEST_DATA (err u116))
 
+(define-constant ERR_PROOF_NOT_FOUND (err u117))
+(define-constant ERR_PROOF_ALREADY_EXISTS (err u118))
+
 (define-data-var next-harvest-id uint u1)
 
 (define-data-var next-collective-id uint u1)
@@ -672,5 +675,72 @@
   (match (map-get? farmer-harvest-index { farmer-id: farmer-id, index: index })
     idx-record (map-get? harvest-records { harvest-id: (get harvest-id idx-record) })
     none
+  )
+)
+
+(define-map harvest-proofs
+  { harvest-id: uint }
+  {
+    doc-hash: (buff 32),
+    uploader: principal,
+    uploaded-block: uint,
+    verified: bool,
+    verified-by: (optional principal),
+    verification-block: (optional uint)
+  }
+)
+
+(define-public (add-harvest-proof (harvest-id uint) (doc-hash (buff 32)))
+  (let
+    (
+      (harvest (unwrap! (map-get? harvest-records { harvest-id: harvest-id }) ERR_HARVEST_NOT_FOUND))
+      (owner (unwrap! (map-get? farmer-wallet-to-id { wallet: tx-sender }) ERR_FARMER_NOT_FOUND))
+      (existing (map-get? harvest-proofs { harvest-id: harvest-id }))
+    )
+    (asserts! (is-eq (get farmer-id harvest) (get farmer-id owner)) ERR_UNAUTHORIZED)
+    (asserts! (is-none existing) ERR_PROOF_ALREADY_EXISTS)
+    (map-set harvest-proofs
+      { harvest-id: harvest-id }
+      {
+        doc-hash: doc-hash,
+        uploader: tx-sender,
+        uploaded-block: stacks-block-height,
+        verified: false,
+        verified-by: none,
+        verification-block: none
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (verify-harvest-proof (harvest-id uint))
+  (let
+    (
+      (proof (unwrap! (map-get? harvest-proofs { harvest-id: harvest-id }) ERR_PROOF_NOT_FOUND))
+      (is-authorized (default-to false (get authorized (map-get? authorized-verifiers { verifier: tx-sender }))))
+    )
+    (asserts! (or (is-eq tx-sender CONTRACT_OWNER) is-authorized) ERR_UNAUTHORIZED)
+    (asserts! (not (get verified proof)) ERR_INVALID_STATUS)
+    (map-set harvest-proofs
+      { harvest-id: harvest-id }
+      (merge proof {
+        verified: true,
+        verified-by: (some tx-sender),
+        verification-block: (some stacks-block-height)
+      })
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-harvest-proof (harvest-id uint))
+  (map-get? harvest-proofs { harvest-id: harvest-id })
+)
+
+(define-read-only (is-harvest-proof-verified (harvest-id uint))
+  (match (map-get? harvest-proofs { harvest-id: harvest-id })
+    proof (get verified proof)
+    false
   )
 )
